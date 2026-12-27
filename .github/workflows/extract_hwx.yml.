@@ -1,0 +1,42 @@
+name: Extract iPhone 12 HWX
+
+on:
+  workflow_dispatch:
+
+jobs:
+  extract-hwx:
+    runs-on: macos-latest
+    steps:
+      - name: Install ipsw CLI tool
+        run: brew install blacktop/tap/ipsw
+
+      - name: Download iPhone 12 IPSW and extract HWX files
+        run: |
+          mkdir -p ipsw_work extracted_hwx
+          cd ipsw_work
+          
+          # Download iOS 27.2.1 (24B156) for iPhone 12 (iPhone13,2) directly from Apple servers
+          ipsw download ipsw --device iPhone13,2 --build 24B156 --yes
+          
+          IPSW_FILE=$(ls *.ipsw | head -n 1)
+          echo "Found IPSW: $IPSW_FILE"
+          
+          # Extract the SystemOS / RootFS DMG from the IPSW
+          ipsw extract --dmg sys "$IPSW_FILE"
+          
+          # Mount the extracted DMG
+          DMG_FILE=$(find . -name "*.dmg" | head -n 1)
+          mkdir -p mnt
+          hdiutil attach "$DMG_FILE" -mountpoint mnt -nobrowse -readonly
+          
+          # Find and copy the smallest/cleanest .hwx files for H13
+          find mnt -name "*.hwx" -exec cp {} ../extracted_hwx/ \; || true
+          
+          hdiutil detach mnt
+          ls -lh ../extracted_hwx/
+
+      - name: Upload HWX files as Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone12-hwx-files
+          path: extracted_hwx/*.hwx
