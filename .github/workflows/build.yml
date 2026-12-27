@@ -1,20 +1,3 @@
-name: Build Terminus IPA
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [ main ]
-
-jobs:
-  build:
-    runs-on: macos-26-intel
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
       - name: Build unsigned app
         run: |
           SCHEME=$(xcodebuild -project Terminus.xcodeproj -list -json | python3 -c "import sys, json; print(json.load(sys.stdin)['project']['schemes'][0])")
@@ -25,26 +8,10 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            -jobs 1 \
             IPHONEOS_DEPLOYMENT_TARGET=26.0 \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_ALLOWED=NO
-
-      - name: Package into IPA
-        run: |
-          mkdir -p Payload
-          APP_PATH=$(find build/Build/Products/Release-iphoneos -name "*.app" -maxdepth 1 | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: No .app bundle found"
-            exit 1
-          fi
-          cp -r "$APP_PATH" Payload/
-          zip -r Terminus.ipa Payload
-
-      - name: Upload Terminus IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: Terminus-IPA
-          path: Terminus.ipa
+            CODE_SIGNING_ALLOWED=NO
