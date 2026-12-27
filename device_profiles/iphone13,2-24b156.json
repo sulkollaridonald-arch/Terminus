@@ -1,0 +1,55 @@
+{
+  "addresses": {
+    "host_vm_info64_control_base": "0xfffffff00acec0f0",
+    "host_vm_info64_data_base": "0xfffffff00ad7a650",
+    "host_vm_info64_size": "0x1a0",
+    "image_size": "0x3ef8000",
+    "static_kernel_base": "0xfffffff00700c000",
+    "text_exec_base": "0xfffffff00a194000",
+    "text_exec_probe_size": "0x100000",
+    "trace_ring_base": "0xfffffff00aec1280",
+    "trace_ring_counter": "0xfffffff00aed9280"
+  },
+  "ane_interface": null,
+  "build": "24B156",
+  "evidence": {
+    "graphics_data_base": null,
+    "graphics_data_size": null,
+    "host_stats_signature": null,
+    "host_stats_variant": null,
+    "h11_parser": null,
+    "h11_plane_helper": null,
+    "h11_plane_caller": null,
+    "h11_write_consumer": null,
+    "h11_read_low_store": null,
+    "h11_read_high_store": null,
+    "hwx_cpu_subtype": 4,
+    "read_sink_planes": [
+      235,
+      236
+    ],
+    "read_context_planes": null,
+    "read_plane_derivation": null,
+    "scratch_base": "0xfffffff00aed6280",
+    "scratch_derivation": null,
+    "trace_counter_offset": null,
+    "trace_ring_offset": null,
+    "write_sink_planes": [
+      91,
+      92
+    ]
+  },
+  "kernel_sha256": null,
+  "machine": "iPhone13,2",
+  "runtime_validated": false,
+  "runtime_validation": {
+    "clean_boot": false,
+    "date": null,
+    "direct_zero_restore": false,
+    "proof": null,
+    "relay_refresh_verified": false
+  },
+  "schema": 1,
+  "status": "unvalidated",
+  "templates_validated": false
+}
