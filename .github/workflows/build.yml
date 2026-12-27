@@ -1,23 +1,31 @@
 name: Build Unsigned IPA
 
 on:
-  push:
-    branches: [ iphone12-build, main ]
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-latest
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Show Xcode project info
+      - name: Select newest Xcode
         run: |
-          xcodebuild -list -project Terminus.xcodeproj
+          ls -d /Applications/Xcode*.app
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Selected: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
 
       - name: Build app
         run: |
+          set -o pipefail
+          XCODE_MAJOR=$(xcodebuild -version | awk '/Xcode/{split($2,a,"."); print a[1]}')
+          EXTRA_ARGS=""
+          if [ "$XCODE_MAJOR" -le 26 ]; then
+            EXTRA_ARGS="IPHONEOS_DEPLOYMENT_TARGET=26.0"
+          fi
           xcodebuild -project Terminus.xcodeproj \
             -scheme Terminus \
             -sdk iphoneos \
@@ -26,18 +34,27 @@ jobs:
             -derivedDataPath build \
             ARCHS="arm64e" \
             ONLY_ACTIVE_ARCH=NO \
-            IPHONEOS_DEPLOYMENT_TARGET=26.0 \
+            $EXTRA_ARGS \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build 2>&1 | tee build.log
+
+      - name: Show compiler errors
+        if: failure()
+        run: |
+          echo "=== COMPILER ERRORS ==="
+          grep -n -C 3 -E "error:|fatal error:" build.log | tail -n 100 || true
+          echo "=== LAST 50 LINES ==="
+          tail -n 50 build.log
 
       - name: Package unsigned IPA
+        if: success()
         run: |
           mkdir -p Payload
           APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then
-            echo "No .app found. Listing build output:"
+            echo "No .app found"
             find build -maxdepth 5
             exit 1
           fi
@@ -45,6 +62,7 @@ jobs:
           zip -r Terminus-unsigned.ipa Payload
 
       - name: Upload IPA
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: Terminus-unsigned-ipa
