@@ -10,30 +10,36 @@ jobs:
     runs-on: macos-26-intel
 
     steps:
-      - name: Checkout repository and submodules
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Inspect project schemes
-        run: |
-          xcodebuild -list
-
       - name: Build unsigned app
         run: |
+          SCHEME=$(xcodebuild -project Terminus.xcodeproj -list -json | python3 -c "import sys, json; print(json.load(sys.stdin)['project']['schemes'][0])")
+          echo "Detected scheme: $SCHEME"
           xcodebuild build \
-            -scheme Terminus \
+            -project Terminus.xcodeproj \
+            -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            IPHONEOS_DEPLOYMENT_TARGET=26.0 \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_ALLOWED=NO
 
       - name: Package into IPA
         run: |
           mkdir -p Payload
           APP_PATH=$(find build/Build/Products/Release-iphoneos -name "*.app" -maxdepth 1 | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: No .app bundle found"
+            exit 1
+          fi
           cp -r "$APP_PATH" Payload/
           zip -r Terminus.ipa Payload
 
