@@ -1,12 +1,121 @@
 workflows:
   build-terminus-ipa:
-    name: Build Terminus IPA
+    name: Build Terminus IPA (auto S4 templates)
     instance_type: mac_mini_m2
-    max_build_duration: 15
+    max_build_duration: 120
+
+    environment:
+      vars:
+        READ_SHA: "33c2fa3e3ec07e7edb7c69f44db9980f0ce341d915b0d82d60f5d037522973a0"
+        ZERO_SHA: "6c23e162d4ac06c92fb962f164aa2db35feaef1a6814e0fc3d024ea2a00fdb0a"
+
     scripts:
       - name: Initialize submodules
         script: |
           git submodule update --init --recursive
+
+      - name: Fetch S4 HWX templates if missing
+        script: |
+          set -e
+
+          if [ -f resources/read_s4_template.hwx ] && [ -f resources/zero_s4_template.hwx ]; then
+            echo "S4 templates already in resources/"
+            ls -lh resources/read_s4_template.hwx resources/zero_s4_template.hwx
+            exit 0
+          fi
+
+          command -v ipsw >/dev/null 2>&1 || brew install blacktop/tap/ipsw
+
+          mkdir -p ipsw_work extracted_hwx
+          cd ipsw_work
+
+          echo "Downloading iPhone13,2 24B156 IPSW..."
+          if ! ipsw download ipsw --device iPhone13,2 --build 24B156 --yes; then
+            if ! ipsw download ipsw --device iPhone13,2 --build 24B156 --confirm; then
+              ipsw download ipsw --device iPhone13,2 --build 24B156
+            fi
+          fi
+
+          IPSW_FILE=$(ls -S *.ipsw | head -n 1)
+          echo "IPSW: $IPSW_FILE"
+          ls -lh "$IPSW_FILE"
+
+          echo "Extracting sys and app DMGs..."
+          ipsw extract --dmg sys "$IPSW_FILE" || true
+          ipsw extract --dmg app "$IPSW_FILE" || true
+          find . -name "*.dmg" -ls
+
+          echo "Mounting DMGs and hashing .hwx files..."
+          touch ../extracted_hwx/hashes.txt
+
+          for DMG in $(find . -name "*.dmg"); do
+            echo "=== Mounting $DMG ==="
+            mkdir -p mnt
+            if hdiutil attach "$DMG" -mountpoint mnt -nobrowse -readonly -noverify; then
+              find mnt -type f -iname "*.hwx" -print0 | while IFS= read -r -d '' f; do
+                base=$(basename "$f")
+                sha=$(shasum -a 256 "$f" | awk '{print $1}')
+                cp "$f" "../extracted_hwx/${sha}_${base}"
+                echo "$sha  $base  $f" >> ../extracted_hwx/hashes.txt
+              done
+              hdiutil detach mnt || true
+            else
+              echo "Failed to mount $DMG"
+            fi
+          done
+
+          echo "=== Found HWX hashes ==="
+          sort -u ../extracted_hwx/hashes.txt | head -n 80 || true
+
+          READ_LINE=$(grep "^$READ_SHA " ../extracted_hwx/hashes.txt | head -n 1 || true)
+          ZERO_LINE=$(grep "^$ZERO_SHA " ../extracted_hwx/hashes.txt | head -n 1 || true)
+
+          echo "READ_LINE=$READ_LINE"
+          echo "ZERO_LINE=$ZERO_LINE"
+
+          if [ -n "$READ_LINE" ]; then
+            READ_FILE=$(echo "$READ_LINE" | awk '{print $2}')
+            cp "../extracted_hwx/${READ_SHA}_${READ_FILE}" ../resources/read_s4_template.hwx
+          fi
+
+          if [ -n "$ZERO_LINE" ]; then
+            ZERO_FILE=$(echo "$ZERO_LINE" | awk '{print $2}')
+            cp "../extracted_hwx/${ZERO_SHA}_${ZERO_FILE}" ../resources/zero_s4_template.hwx
+          fi
+
+          cd ..
+          ls -lh resources/*.hwx || true
+
+          if [ ! -f resources/read_s4_template.hwx ] || [ ! -f resources/zero_s4_template.hwx ]; then
+            echo "ERROR: Could not find both S4 templates in the IPSW."
+            exit 1
+          fi
+
+      - name: Add S4 HWX templates to Xcode project
+        script: |
+          python3 -m pip install --quiet pbxproj
+          python3 - <<'PY'
+          import os
+          from pbxproj import XcodeProject
+
+          proj_path = "Terminus.xcodeproj/project.pbxproj"
+          project = XcodeProject.load(proj_path)
+
+          for f in ["resources/read_s4_template.hwx", "resources/zero_s4_template.hwx"]:
+              if not os.path.exists(f):
+                  print("Missing:", f)
+                  continue
+              existing = project.get_files_by_path(f)
+              if existing:
+                  print("Already in project:", f)
+              else:
+                  project.add_file(f, target_name="Terminus")
+                  print("Added to project:", f)
+
+          project.save()
+          print("Saved project.pbxproj")
+          PY
+
       - name: Build unsigned app
         script: |
           SCHEME=$(xcodebuild -project Terminus.xcodeproj -list -json | python3 -c "import sys, json; print(json.load(sys.stdin)['project']['schemes'][0])")
@@ -22,13 +131,19 @@ workflows:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
+
       - name: Package IPA
         script: |
           mkdir -p Payload
           APP_PATH=$(find build/Build/Products/Release-iphoneos -name "*.app" -maxdepth 1 | head -n 1)
           cp -r "$APP_PATH" Payload/
+          APP_DIR="Payload/$(basename "$APP_PATH")"
+          ls -lh "$APP_DIR"/*.hwx || true
           zip -r Terminus.ipa Payload
           zip -r Terminus-ipa.zip Terminus.ipa
+
     artifacts:
       - Terminus.ipa
       - Terminus-ipa.zip
+      - resources/*.hwx
+      - extracted_hwx/hashes.txt
