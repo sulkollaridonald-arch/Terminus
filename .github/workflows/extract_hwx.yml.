@@ -7,36 +7,74 @@ jobs:
   extract-hwx:
     runs-on: macos-latest
     steps:
-      - name: Install ipsw CLI tool
+      - name: Install ipsw
         run: brew install blacktop/tap/ipsw
 
-      - name: Download iPhone 12 IPSW and extract HWX files
+      - name: Download IPSW and extract S4 HWX templates
         run: |
-          mkdir -p ipsw_work extracted_hwx
+          set -e
+          mkdir -p ipsw_work extracted_hwx s4_templates
           cd ipsw_work
-          
-          # Download iOS 27.2.1 (24B156) for iPhone 12 (iPhone13,2) directly from Apple servers
-          ipsw download ipsw --device iPhone13,2 --build 24B156 --yes
-          
-          IPSW_FILE=$(ls *.ipsw | head -n 1)
-          echo "Found IPSW: $IPSW_FILE"
-          
-          # Extract the SystemOS / RootFS DMG from the IPSW
-          ipsw extract --dmg sys "$IPSW_FILE"
-          
-          # Mount the extracted DMG
-          DMG_FILE=$(find . -name "*.dmg" | head -n 1)
-          mkdir -p mnt
-          hdiutil attach "$DMG_FILE" -mountpoint mnt -nobrowse -readonly
-          
-          # Find and copy the smallest/cleanest .hwx files for H13
-          find mnt -name "*.hwx" -exec cp {} ../extracted_hwx/ \; || true
-          
-          hdiutil detach mnt
-          ls -lh ../extracted_hwx/
 
-      - name: Upload HWX files as Artifact
+          # Download iPhone13,2 24B156 IPSW (try compatible flags)
+          ipsw download ipsw --device iPhone13,2 --build 24B156 --confirm \
+            || ipsw download ipsw --device iPhone13,2 --build 24B156 --yes \
+            || ipsw download ipsw --device iPhone13,2 --build 24B156
+
+          IPSW_FILE=$(ls -S *.ipsw | head -n 1)
+          echo "IPSW: $IPSW_FILE"
+          ls -lh "$IPSW_FILE"
+
+          # Extract both system and app DMGs (HWX can live in either/cryptex)
+          ipsw extract --dmg sys "$IPSW_FILE" || true
+          ipsw extract --dmg app "$IPSW_FILE" || true
+
+          echo "DMGs found:"
+          find . -name "*.dmg" -ls
+
+          # Mount every extracted DMG and collect all .hwx files
+          for DMG in $(find . -name "*.dmg"); do
+            echo "=== Mounting $DMG ==="
+            mkdir -p mnt
+            if hdiutil attach "$DMG" -mountpoint mnt -nobrowse -readonly -noverify; then
+              find mnt -type f -iname "*.hwx" -print0 | while IFS= read -r -d '' f; do
+                base=$(basename "$f")
+                sha=$(shasum -a 256 "$f" | awk '{print $1}')
+                dest="../extracted_hwx/${sha}_${base}"
+                cp "$f" "$dest"
+                echo "$sha  $base  $f" >> ../extracted_hwx/hashes.txt
+              done
+              hdiutil detach mnt || true
+            fi
+          done
+
+          echo "=== HWX hash list ==="
+          cat ../extracted_hwx/hashes.txt || true
+
+          READ_SHA="33c2fa3e3ec07e7edb7c69f44db9980f0ce341d915b0d82d60f5d037522973a0"
+          ZERO_SHA="6c23e162d4ac06c92fb962f164aa2db35feaef1a6814e0fc3d024ea2a00fdb0a"
+
+          READ_FILE=$(grep "^$READ_SHA " ../extracted_hwx/hashes.txt | awk '{print $2}' | head -n 1 || true)
+          ZERO_FILE=$(grep "^$ZERO_SHA " ../extracted_hwx/hashes.txt | awk '{print $2}' | head -n 1 || true)
+
+          echo "READ_FILE=$READ_FILE"
+          echo "ZERO_FILE=$ZERO_FILE"
+
+          if [ -n "$READ_FILE" ]; then
+            cp "../extracted_hwx/${READ_SHA}_${READ_FILE}" ../s4_templates/read_s4_template.hwx
+          fi
+          if [ -n "$ZERO_FILE" ]; then
+            cp "../extracted_hwx/${ZERO_SHA}_${ZERO_FILE}" ../s4_templates/zero_s4_template.hwx
+          fi
+
+          echo "=== s4_templates ==="
+          ls -lh ../s4_templates/
+
+      - name: Upload S4 templates and hash list
         uses: actions/upload-artifact@v4
         with:
-          name: iphone12-hwx-files
-          path: extracted_hwx/*.hwx
+          name: iphone12-s4-hwx
+          path: |
+            s4_templates/*
+            extracted_hwx/hashes.txt
+            extracted_hwx/*
