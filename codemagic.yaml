@@ -2,177 +2,56 @@ workflows:
   build-terminus-ipa:
     name: Build Terminus IPA
     instance_type: mac_mini_m2
-    max_build_duration: 120
+    max_build_duration: 30
 
     environment:
       vars:
         HOMEBREW_NO_AUTO_UPDATE: "1"
-        HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        READ_SHA: "33c2fa3e3ec07e7edb7c69f44db9980f0ce341d915b0d82d60f5d037522973a0"
-        ZERO_SHA: "6c23e162d4ac06c92fb962f164aa2db35feaef1a6814e0fc3d024ea2a00fdb0a"
 
     scripts:
       - name: Initialize submodules
         script: |
           git submodule update --init --recursive
 
-      - name: Fetch S4 HWX templates if missing
+      - name: Sync S4 template size and SHA256 into target_profile.m
         script: |
-          if [ -f resources/read_s4_template.hwx ] && [ -f resources/zero_s4_template.hwx ]; then
-            echo "S4 templates already in resources/"
-            shasum -a 256 resources/read_s4_template.hwx resources/zero_s4_template.hwx
-            exit 0
-          fi
+          READ_FILE="resources/read_s4_template.hwx"
+          ZERO_FILE="resources/zero_s4_template.hwx"
 
-          command -v ipsw >/dev/null 2>&1 || brew install blacktop/tap/ipsw
+          ls -lh "$READ_FILE" "$ZERO_FILE"
 
-          mkdir -p ipsw_work extracted_hwx
-          touch extracted_hwx/hashes.txt
-          cd ipsw_work
+          READ_SIZE=$(stat -f%z "$READ_FILE")
+          ZERO_SIZE=$(stat -f%z "$ZERO_FILE")
+          READ_SHA=$(shasum -a 256 "$READ_FILE" | awk '{print $1}')
+          ZERO_SHA=$(shasum -a 256 "$ZERO_FILE" | awk '{print $1}')
 
-          echo "Downloading iPhone13,2 24B156 IPSW..."
-          ipsw download ipsw --device iPhone13,2 --build 24B156 || true
-          IPSW_FILE=$(ls -S *.ipsw | head -n 1)
-          echo "IPSW: $IPSW_FILE"
-          ls -lh "$IPSW_FILE"
+          echo "READ_SIZE=$READ_SIZE READ_SHA=$READ_SHA"
+          echo "ZERO_SIZE=$ZERO_SIZE ZERO_SHA=$ZERO_SHA"
 
-          unzip -o "$IPSW_FILE" BuildManifest.plist -d . || true
+          python3 - <<PY
+          import re
 
-          echo "=== Extracting AEA key from BuildManifest ==="
-          eval "$(python3 - <<'PY'
-          import plistlib, base64
-          try:
-              with open('BuildManifest.plist','rb') as f:
-                  bm = plistlib.load(f)
-              key = None
-              for bi in bm.get('BuildIdentities', []):
-                  m = bi.get('Manifest', {})
-                  for name in ['SystemOS', 'AppOS', 'OS']:
-                      info = m.get(name, {}).get('Info', {})
-                      for k in ['Key', 'AEAKey', 'AeaKey', 'key']:
-                          if k in info and info[k]:
-                              key = info[k]
-                              break
-                      if key: break
-                  if key: break
-              if key is None:
-                  def walk(o):
-                      if isinstance(o, dict):
-                          for k, v in o.items():
-                              if 'key' in k.lower() and isinstance(v, bytes) and len(v) in (16, 32):
-                                  return v
-                              r = walk(v)
-                              if r: return r
-                      elif isinstance(o, list):
-                          for v in o:
-                              r = walk(v)
-                              if r: return r
-                      return None
-                  key = walk(bm.get('BuildIdentities', []))
-              if isinstance(key, str):
-                  try: key = bytes.fromhex(key)
-                  except Exception: key = base64.b64decode(key)
-              if isinstance(key, bytes):
-                  print(f"AEA_HEX={key.hex()}")
-                  print(f"AEA_B64={base64.b64encode(key).decode()}")
-          except Exception as e:
-              print(f"echo 'Manifest parse error: {e}'")
+          path = "sources/krw/target_profile.m"
+          with open(path, "r") as f:
+              s = f.read()
+
+          start = s.find('.identifier = "iphone13,2-24B156"')
+          if start == -1:
+              raise SystemExit("Could not find iphone13,2-24B156 block")
+
+          end = s.find('},', start)
+          block = s[start:end]
+
+          block = re.sub(r'\.readTemplateSize\s*=\s*\d+', f'.readTemplateSize = ${READ_SIZE}', block)
+          block = re.sub(r'\.readTemplateSHA256\s*=\s*"[0-9a-fA-F]+"', f'.readTemplateSHA256 = "${READ_SHA}"', block)
+          block = re.sub(r'\.zeroTemplateSize\s*=\s*\d+', f'.zeroTemplateSize = ${ZERO_SIZE}', block)
+          block = re.sub(r'\.zeroTemplateSHA256\s*=\s*"[0-9a-fA-F]+"', f'.zeroTemplateSHA256 = "${ZERO_SHA}"', block)
+
+          s = s[:start] + block + s[end:]
+          with open(path, "w") as f:
+              f.write(s)
+          print("Patched target_profile.m")
           PY
-          )"
-
-          echo "AEA_HEX=${AEA_HEX:-<none>}"
-          echo "AEA_B64=${AEA_B64:-<none>}"
-
-          echo "Extracting sys and app DMGs..."
-          ipsw extract --dmg sys "$IPSW_FILE" || true
-          ipsw extract --dmg app "$IPSW_FILE" || true
-          find . -maxdepth 3 -iname "*.dmg*" -ls
-
-          echo "Decrypting .aea files..."
-          for AEA in $(find . -name "*.aea"); do
-            OUT="${AEA%.aea}"
-            case "$OUT" in
-              *.dmg) ;;
-              *) OUT="${OUT}.dmg" ;;
-            esac
-            echo "Decrypting $AEA -> $OUT"
-
-            if [ -n "${AEA_HEX:-}" ]; then
-              aea decrypt -i "$AEA" -o "$OUT" -key "$AEA_HEX" 2>/dev/null || true
-              [ -f "$OUT" ] || ipsw fw aea -k "$AEA_HEX" -i "$AEA" -o "$OUT" 2>/dev/null || true
-              [ -f "$OUT" ] || ipsw fw aea --key "$AEA_HEX" --input "$AEA" --output "$OUT" 2>/dev/null || true
-            fi
-
-            if [ ! -f "$OUT" ] && [ -n "${AEA_B64:-}" ]; then
-              aea decrypt -i "$AEA" -o "$OUT" -key "$AEA_B64" 2>/dev/null || true
-              [ -f "$OUT" ] || ipsw fw aea -k "$AEA_B64" -i "$AEA" -o "$OUT" 2>/dev/null || true
-            fi
-
-            ls -lh "$OUT" 2>/dev/null || echo "FAILED to decrypt $AEA"
-          done
-
-          echo "Mounting DMGs and hashing .hwx..."
-          for DMG in $(find . -name "*.dmg"); do
-            MP="mnt_$(echo "$DMG" | shasum -a 256 | cut -c1-8)_$$"
-            mkdir -p "$MP"
-            echo "=== Mounting $DMG -> $MP ==="
-
-            if hdiutil attach "$DMG" -mountpoint "$MP" -nobrowse -readonly -noverify; then
-              # Handle nested DMGs (cryptexes)
-              find "$MP" -type f -iname "*.dmg" | while read -r nested; do
-                NMP="${MP}_nested_$RANDOM"
-                mkdir -p "$NMP"
-                if hdiutil attach "$nested" -mountpoint "$NMP" -nobrowse -readonly -noverify; then
-                  find "$NMP" -type f -iname "*.hwx" -print0 | while IFS= read -r -d '' f; do
-                    base=$(basename "$f")
-                    sha=$(shasum -a 256 "$f" | awk '{print $1}')
-                    cp "$f" "../extracted_hwx/${sha}_${base}"
-                    echo "$sha  $base  $f" >> ../extracted_hwx/hashes.txt
-                  done
-                  hdiutil detach "$NMP" || true
-                fi
-              done
-
-              find "$MP" -type f -iname "*.hwx" -print0 | while IFS= read -r -d '' f; do
-                base=$(basename "$f")
-                sha=$(shasum -a 256 "$f" | awk '{print $1}')
-                cp "$f" "../extracted_hwx/${sha}_${base}"
-                echo "$sha  $base  $f" >> ../extracted_hwx/hashes.txt
-              done
-
-              hdiutil detach "$MP" || true
-            else
-              echo "Failed to mount $DMG"
-            fi
-          done
-
-          echo "=== Found HWX hashes ==="
-          sort -u ../extracted_hwx/hashes.txt | head -n 120 || true
-
-          READ_LINE=$(grep "^$READ_SHA " ../extracted_hwx/hashes.txt | head -n 1 || true)
-          ZERO_LINE=$(grep "^$ZERO_SHA " ../extracted_hwx/hashes.txt | head -n 1 || true)
-          echo "READ_LINE=$READ_LINE"
-          echo "ZERO_LINE=$ZERO_LINE"
-
-          if [ -n "$READ_LINE" ]; then
-            READ_FILE=$(echo "$READ_LINE" | awk '{print $2}')
-            cp "../extracted_hwx/${READ_SHA}_${READ_FILE}" ../resources/read_s4_template.hwx
-          fi
-          if [ -n "$ZERO_LINE" ]; then
-            ZERO_FILE=$(echo "$ZERO_LINE" | awk '{print $2}')
-            cp "../extracted_hwx/${ZERO_SHA}_${ZERO_FILE}" ../resources/zero_s4_template.hwx
-          fi
-
-          cd ..
-          ls -lh resources/*.hwx || true
-
-          if [ ! -f resources/read_s4_template.hwx ] || [ ! -f resources/zero_s4_template.hwx ]; then
-            echo "ERROR: Could not find both S4 templates in the IPSW."
-            exit 1
-          fi
-
-          echo "=== Final template hashes ==="
-          shasum -a 256 resources/read_s4_template.hwx resources/zero_s4_template.hwx
 
       - name: Build unsigned app
         script: |
@@ -196,10 +75,10 @@ workflows:
           APP_PATH=$(find build/Build/Products/Release-iphoneos -name "*.app" -maxdepth 1 | head -n 1)
           cp -r "$APP_PATH" Payload/
           APP_DIR="Payload/$(basename "$APP_PATH")"
-          cp resources/read_s4_template.hwx "$APP_DIR"/ || true
-          cp resources/zero_s4_template.hwx "$APP_DIR"/ || true
+          cp resources/read_s4_template.hwx "$APP_DIR"/
+          cp resources/zero_s4_template.hwx "$APP_DIR"/
           echo "=== HWX inside app bundle ==="
-          ls -lh "$APP_DIR"/*.hwx || true
+          ls -lh "$APP_DIR"/*.hwx
           zip -r Terminus.ipa Payload
           zip -r Terminus-ipa.zip Terminus.ipa
 
@@ -207,4 +86,3 @@ workflows:
       - Terminus.ipa
       - Terminus-ipa.zip
       - resources/*.hwx
-      - extracted_hwx/hashes.txt
