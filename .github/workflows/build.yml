@@ -10,22 +10,59 @@ jobs:
     runs-on: macos-26-intel
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository and submodules
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
+      - name: Sync S4 template size and SHA256 into target_profile.m
+        run: |
+          READ_FILE="resources/read_s4_template.hwx"
+          ZERO_FILE="resources/zero_s4_template.hwx"
+
+          ls -lh "$READ_FILE" "$ZERO_FILE"
+
+          READ_SIZE=$(stat -f%z "$READ_FILE")
+          ZERO_SIZE=$(stat -f%z "$ZERO_FILE")
+          READ_SHA=$(shasum -a 256 "$READ_FILE" | awk '{print $1}')
+          ZERO_SHA=$(shasum -a 256 "$ZERO_FILE" | awk '{print $1}')
+
+          echo "READ_SIZE=$READ_SIZE READ_SHA=$READ_SHA"
+          echo "ZERO_SIZE=$ZERO_SIZE ZERO_SHA=$ZERO_SHA"
+
+          python3 - <<PY
+          import re
+
+          path = "sources/krw/target_profile.m"
+          with open(path, "r") as f:
+              s = f.read()
+
+          start = s.find('.identifier = "iphone13,2-24B156"')
+          if start == -1:
+              raise SystemExit("Could not find iphone13,2-24B156 block")
+
+          end = s.find('},', start)
+          block = s[start:end]
+
+          block = re.sub(r'\.readTemplateSize\s*=\s*\d+', f'.readTemplateSize = ${READ_SIZE}', block)
+          block = re.sub(r'\.readTemplateSHA256\s*=\s*"[0-9a-fA-F]+"', f'.readTemplateSHA256 = "${READ_SHA}"', block)
+          block = re.sub(r'\.zeroTemplateSize\s*=\s*\d+', f'.zeroTemplateSize = ${ZERO_SIZE}', block)
+          block = re.sub(r'\.zeroTemplateSHA256\s*=\s*"[0-9a-fA-F]+"', f'.zeroTemplateSHA256 = "${ZERO_SHA}"', block)
+
+          s = s[:start] + block + s[end:]
+          with open(path, "w") as f:
+              f.write(s)
+          print("Patched target_profile.m")
+          PY
+
       - name: Build unsigned app
         run: |
-          SCHEME=$(xcodebuild -project Terminus.xcodeproj -list -json | python3 -c "import sys, json; print(json.load(sys.stdin)['project']['schemes'][0])")
-          echo "Detected scheme: $SCHEME"
           xcodebuild build \
             -project Terminus.xcodeproj \
-            -scheme "$SCHEME" \
+            -scheme Terminus \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
-            -jobs 1 \
             IPHONEOS_DEPLOYMENT_TARGET=26.0 \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
@@ -33,19 +70,23 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Package into IPA
+      - name: Package IPA
         run: |
           mkdir -p Payload
           APP_PATH=$(find build/Build/Products/Release-iphoneos -name "*.app" -maxdepth 1 | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: No .app bundle found"
-            exit 1
-          fi
           cp -r "$APP_PATH" Payload/
+          APP_DIR="Payload/$(basename "$APP_PATH")"
+          cp resources/read_s4_template.hwx "$APP_DIR"/
+          cp resources/zero_s4_template.hwx "$APP_DIR"/
+          echo "=== HWX inside app bundle ==="
+          ls -lh "$APP_DIR"/*.hwx
           zip -r Terminus.ipa Payload
+          zip -r Terminus-ipa.zip Terminus.ipa
 
       - name: Upload Terminus IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Terminus-IPA
-          path: Terminus.ipa
+          name: Terminus-ipa
+          path: |
+            Terminus.ipa
+            Terminus-ipa.zip
